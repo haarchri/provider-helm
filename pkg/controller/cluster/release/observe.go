@@ -27,6 +27,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -60,6 +61,64 @@ func generateObservation(in *release.Release) v1beta1.ReleaseObservation {
 	return o
 }
 
+// generateObservationWithInventory generates release observation including inventory
+func generateObservationWithInventory(ctx context.Context, kube client.Client, in *release.Release, spec *v1beta1.ReleaseSpec) (v1beta1.ReleaseObservation, error) {
+	o, _, err := generateObservationWithInventoryAndResults(ctx, kube, in, spec)
+	return o, err
+}
+
+// generateObservationWithInventoryAndResults generates release observation including inventory and returns drift results
+func generateObservationWithInventoryAndResults(ctx context.Context, kube client.Client, in *release.Release, spec *v1beta1.ReleaseSpec) (v1beta1.ReleaseObservation, []DriftResult, error) {
+	o := generateObservation(in)
+	var driftResults []DriftResult
+
+	// Build inventory from manifest if drift detection is enabled
+	if spec.ForProvider.DriftDetection != nil && spec.ForProvider.DriftDetection.Mode != v1beta1.DriftDetectionDisabled {
+		resources, err := GetResourcesFromManifest(in.Manifest)
+		if err != nil {
+			return o, nil, errors.Wrap(err, "failed to parse release manifest for inventory")
+		}
+
+		// Create inventory
+		restMapper, err := getRESTMapper(kube)
+		if err != nil {
+			return o, nil, errors.Wrap(err, "failed to get REST mapper")
+		}
+
+		im := NewInventoryManager(kube, restMapper)
+		o.Inventory = im.BuildInventory(resources)
+
+		// Detect drift if enabled
+		if spec.ForProvider.DriftDetection.Mode == v1beta1.DriftDetectionEnabled || spec.ForProvider.DriftDetection.Mode == v1beta1.DriftDetectionWarn {
+			ignoreRules := []v1beta1.IgnoreRule{}
+			if spec.ForProvider.DriftDetection.Ignore != nil {
+				ignoreRules = spec.ForProvider.DriftDetection.Ignore
+			}
+
+			driftResults, err = im.DetectDrift(ctx, resources, ignoreRules)
+			if err != nil {
+				return o, nil, errors.Wrap(err, "failed to detect drift")
+			}
+
+			// Update inventory with drift status
+			o.Inventory = UpdateInventoryStatus(o.Inventory, driftResults)
+		}
+	}
+
+	return o, driftResults, nil
+}
+
+// getRESTMapper returns a REST mapper for the cluster
+func getRESTMapper(kube client.Client) (meta.RESTMapper, error) {
+	// Get the scheme from the client
+	scheme := kube.Scheme()
+
+	// Create a default REST mapper
+	mapper := meta.NewDefaultRESTMapper(scheme.PreferredVersionAllGroups())
+
+	return mapper, nil
+}
+
 // isUpToDate checks whether desired spec up to date with the observed state for a given release
 func isUpToDate(ctx context.Context, kube client.Client, spec *v1beta1.ReleaseSpec, observed *release.Release, s v1beta1.ReleaseStatus) (bool, error) { // nolint:gocyclo
 	if observed.Info == nil {
@@ -86,7 +145,7 @@ func isUpToDate(ctx context.Context, kube client.Client, spec *v1beta1.ReleaseSp
 		return false, nil
 	}
 
-	mp := sets.New[xpv1.ManagementAction](spec.ManagementPolicies...)
+	mp := sets.New(spec.ManagementPolicies...)
 
 	if len(mp) != 0 && !mp.HasAny(xpv1.ManagementActionUpdate, xpv1.ManagementActionAll) {
 		// Treated as up-to-date as we don't update or create the resource

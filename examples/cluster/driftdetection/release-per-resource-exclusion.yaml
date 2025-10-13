@@ -1,0 +1,42 @@
+apiVersion: helm.crossplane.io/v1beta1
+kind: Release
+metadata:
+  name: nginx-per-resource-exclusion
+spec:
+  forProvider:
+    chart:
+      name: nginx
+      repository: https://charts.bitnami.com/bitnami
+      version: 15.0.0
+    namespace: nginx-drift-demo
+    # Enable drift detection globally
+    driftDetection:
+      mode: enabled
+    # Use patchesFrom to exclude specific resources from drift detection
+    patchesFrom:
+      - configMapKeyRef:
+          name: drift-exclusion-patches
+          namespace: nginx-drift-demo
+          key: patches.yaml
+    values:
+      replicaCount: 2
+      service:
+        type: ClusterIP
+  providerConfigRef:
+    name: helm-provider
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drift-exclusion-patches
+  namespace: nginx-drift-demo
+data:
+  patches.yaml: |
+    # Patch to add drift detection exclusion annotation to specific Deployment
+    - target:
+        kind: Deployment
+        name: nginx-per-resource-exclusion
+      patch: |-
+        - op: add
+          path: /metadata/annotations/helm.crossplane.io~1driftDetection
+          value: disabled

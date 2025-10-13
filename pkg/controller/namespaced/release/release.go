@@ -18,6 +18,7 @@ package release
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/pkg/errors"
@@ -227,7 +228,31 @@ func (e *helmExternal) Observe(ctx context.Context, mg resource.Managed) (manage
 		return managed.ExternalObservation{}, errors.New(errLastReleaseIsNil)
 	}
 
-	cr.Status.AtProvider = generateObservation(rel)
+	// Generate observation with inventory if drift detection is enabled
+	if cr.Spec.ForProvider.DriftDetection != nil && cr.Spec.ForProvider.DriftDetection.Mode != v1beta1.DriftDetectionDisabled {
+		obs, driftResults, err := generateObservationWithInventoryAndResults(ctx, e.kube, rel, &cr.Spec)
+		if err != nil {
+			e.logger.Info("Failed to generate inventory", "error", err)
+			// Fall back to basic observation
+			cr.Status.AtProvider = generateObservation(rel)
+		} else {
+			cr.Status.AtProvider = obs
+
+			// Log detailed drift information for debugging
+			for _, result := range driftResults {
+				if result.HasDrift {
+					e.logger.Info("Drift detected in resource",
+						"kind", result.Resource.GetKind(),
+						"name", result.Resource.GetName(),
+						"namespace", result.Resource.GetNamespace(),
+						"status", result.Status,
+						"message", result.Message)
+				}
+			}
+		}
+	} else {
+		cr.Status.AtProvider = generateObservation(rel)
+	}
 
 	// Determining whether the release is up to date may involve reading values
 	// from secrets, configmaps, etc. This will fail if said dependencies have
@@ -243,8 +268,13 @@ func (e *helmExternal) Observe(ctx context.Context, mg resource.Managed) (manage
 		return managed.ExternalObservation{}, errors.Wrap(err, errFailedToCheckIfUpToDate)
 	}
 	cr.Status.Synced = s
+
+	// Check if we need to correct drift
+	hasDrift := e.hasDrift(cr)
+	needsUpdate := !s || hasDrift
+
 	cd := managed.ConnectionDetails{}
-	if cr.Status.AtProvider.State == release.StatusDeployed && s {
+	if cr.Status.AtProvider.State == release.StatusDeployed && s && !hasDrift {
 		cr.Status.Failed = 0
 
 		cd, err = connectionDetails(ctx, e.kube, cr.Spec.ConnectionDetails, rel.Name, rel.Namespace)
@@ -258,9 +288,23 @@ func (e *helmExternal) Observe(ctx context.Context, mg resource.Managed) (manage
 
 	return managed.ExternalObservation{
 		ResourceExists:    true,
-		ResourceUpToDate:  cr.Status.Synced && !(shouldRollBack(cr) && !rollBackLimitReached(cr)),
+		ResourceUpToDate:  !needsUpdate && !(shouldRollBack(cr) && !rollBackLimitReached(cr)),
 		ConnectionDetails: cd,
 	}, nil
+}
+
+// hasDrift checks if any resources in the inventory have drifted
+func (e *helmExternal) hasDrift(cr *v1beta1.Release) bool {
+	if cr.Spec.ForProvider.DriftDetection == nil || cr.Spec.ForProvider.DriftDetection.Mode != v1beta1.DriftDetectionEnabled {
+		return false
+	}
+
+	for _, res := range cr.Status.AtProvider.Inventory {
+		if res.Status == "Drifted" || res.Status == "Missing" {
+			return true
+		}
+	}
+	return false
 }
 
 type deployAction func(release string, chart *chart.Chart, vals map[string]interface{}, patches []ktype.Patch) (*release.Release, error)
@@ -360,8 +404,82 @@ func (e *helmExternal) Update(ctx context.Context, mg resource.Managed) (managed
 		return managed.ExternalUpdate{}, nil
 	}
 
+	// Check if we should apply drift correction
+	if e.shouldCorrectDrift(cr) {
+		e.logger.Debug("Correcting drift")
+		if err := e.correctDrift(ctx, cr); err != nil {
+			e.logger.Info("Failed to correct drift, falling back to helm upgrade", "error", err)
+			// Fall back to normal upgrade on error
+			return managed.ExternalUpdate{}, errors.Wrap(e.deploy(ctx, cr, e.helm.Upgrade), errFailedToUpgrade)
+		}
+		e.logger.Debug("Drift corrected successfully")
+		return managed.ExternalUpdate{}, nil
+	}
+
 	e.logger.Debug("Updating")
 	return managed.ExternalUpdate{}, errors.Wrap(e.deploy(ctx, cr, e.helm.Upgrade), errFailedToUpgrade)
+}
+
+// shouldCorrectDrift determines if drift correction should be performed
+func (e *helmExternal) shouldCorrectDrift(cr *v1beta1.Release) bool {
+	if cr.Spec.ForProvider.DriftDetection == nil {
+		return false
+	}
+	if cr.Spec.ForProvider.DriftDetection.Mode != v1beta1.DriftDetectionEnabled {
+		return false
+	}
+	return e.hasDrift(cr)
+}
+
+// correctDrift applies drift correction using Server-Side Apply
+func (e *helmExternal) correctDrift(ctx context.Context, cr *v1beta1.Release) error {
+	e.logger.Debug("Getting release manifest")
+
+	// Get the current release to access the manifest
+	rel, err := e.helm.GetLastRelease(meta.GetExternalName(cr))
+	if err != nil {
+		return errors.Wrap(err, "failed to get release for drift correction")
+	}
+
+	// Parse manifest into resources
+	resources, err := GetResourcesFromManifest(rel.Manifest)
+	if err != nil {
+		return errors.Wrap(err, "failed to parse manifest for drift correction")
+	}
+
+	// Create inventory manager
+	restMapper, err := getRESTMapper(e.kube)
+	if err != nil {
+		return errors.Wrap(err, "failed to get REST mapper")
+	}
+
+	im := NewInventoryManager(e.kube, restMapper)
+
+	// Apply resources that have drifted
+	fieldManager := fmt.Sprintf("provider-helm-%s", meta.GetExternalName(cr))
+	if err := im.ApplyResources(ctx, resources, fieldManager); err != nil {
+		return errors.Wrap(err, "failed to apply resources for drift correction")
+	}
+
+	e.logger.Info("Drift correction applied", "resources", len(resources))
+
+	// Regenerate observation to reflect corrected state
+	rel, err = e.helm.GetLastRelease(meta.GetExternalName(cr))
+	if err != nil {
+		return errors.Wrap(err, "failed to get release after drift correction")
+	}
+
+	if cr.Spec.ForProvider.DriftDetection != nil && cr.Spec.ForProvider.DriftDetection.Mode != v1beta1.DriftDetectionDisabled {
+		obs, err := generateObservationWithInventory(ctx, e.kube, rel, &cr.Spec)
+		if err != nil {
+			e.logger.Info("Failed to regenerate inventory after drift correction", "error", err)
+			cr.Status.AtProvider = generateObservation(rel)
+		} else {
+			cr.Status.AtProvider = obs
+		}
+	}
+
+	return nil
 }
 
 func (e *helmExternal) Delete(_ context.Context, mg resource.Managed) (managed.ExternalDelete, error) {

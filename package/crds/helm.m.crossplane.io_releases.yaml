@@ -152,6 +152,60 @@ spec:
                           latest version if not set
                         type: string
                     type: object
+                  driftDetection:
+                    description: DriftDetection defines the drift detection configuration
+                      for the release
+                    properties:
+                      ignore:
+                        description: Ignore defines rules for ignoring specific changes
+                        items:
+                          description: IgnoreRule defines a rule to ignore specific
+                            changes during drift detection
+                          properties:
+                            paths:
+                              description: Paths is a list of JSON pointers to ignore
+                              items:
+                                type: string
+                              type: array
+                            target:
+                              description: Target defines the resources this rule
+                                applies to
+                              properties:
+                                annotationSelector:
+                                  description: AnnotationSelector is a label query
+                                    over annotations
+                                  type: string
+                                group:
+                                  description: Group is the API group of the resource
+                                  type: string
+                                kind:
+                                  description: Kind is the kind of the resource
+                                  type: string
+                                labelSelector:
+                                  description: LabelSelector is a label query over
+                                    labels
+                                  type: string
+                                name:
+                                  description: Name is the name of the resource
+                                  type: string
+                                namespace:
+                                  description: Namespace is the namespace of the resource
+                                  type: string
+                                version:
+                                  description: Version is the API version of the resource
+                                  type: string
+                              type: object
+                          type: object
+                        type: array
+                      mode:
+                        default: disabled
+                        description: Mode defines the drift detection behavior
+                        enum:
+                        - disabled
+                        - warn
+                        - enabled
+                        type: string
+                    type: object
                   insecureSkipTLSVerify:
                     description: InsecureSkipTLSVerify skips tls certificate checks
                       for the chart download
@@ -359,6 +413,25 @@ spec:
               atProvider:
                 description: ReleaseObservation are the observable fields of a Release.
                 properties:
+                  inventory:
+                    items:
+                      description: ResourceRef represents a reference to a Kubernetes
+                        resource
+                      properties:
+                        apiVersion:
+                          type: string
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        namespace:
+                          type: string
+                        status:
+                          type: string
+                        uid:
+                          type: string
+                      type: object
+                    type: array
                   releaseDescription:
                     type: string
                   revision:

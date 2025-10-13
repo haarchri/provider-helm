@@ -1,0 +1,20 @@
+apiVersion: helm.crossplane.io/v1beta1
+kind: Release
+metadata:
+  name: nginx-driftdetection-warn
+spec:
+  forProvider:
+    chart:
+      name: nginx
+      repository: https://charts.bitnami.com/bitnami
+      version: 15.0.0
+    namespace: nginx-drift-demo
+    # Enable drift detection in warning mode (reports but doesn't correct)
+    driftDetection:
+      mode: warn  # Only reports drift without correcting it
+    values:
+      replicaCount: 2
+      service:
+        type: ClusterIP
+  providerConfigRef:
+    name: helm-provider

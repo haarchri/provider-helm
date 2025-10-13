@@ -60,6 +60,7 @@ const (
 // Client is the interface to interact with Helm
 type Client interface {
 	GetLastRelease(release string) (*release.Release, error)
+	GetReleaseManifest(release string) (string, error)
 	Install(release string, chart *chart.Chart, vals map[string]interface{}, patches []ktype.Patch) (*release.Release, error)
 	Upgrade(release string, chart *chart.Chart, vals map[string]interface{}, patches []ktype.Patch) (*release.Release, error)
 	Rollback(release string) error
@@ -322,6 +323,14 @@ func (hc *client) PullAndLoadChart(mg resource.Managed, creds *RepoCreds) (*char
 
 func (hc *client) GetLastRelease(release string) (*release.Release, error) {
 	return hc.getClient.Run(release)
+}
+
+func (hc *client) GetReleaseManifest(release string) (string, error) {
+	rel, err := hc.getClient.Run(release)
+	if err != nil {
+		return "", err
+	}
+	return rel.Manifest, nil
 }
 
 func (hc *client) Install(release string, chart *chart.Chart, vals map[string]interface{}, patches []ktype.Patch) (*release.Release, error) {

@@ -1,0 +1,34 @@
+apiVersion: helm.crossplane.io/v1beta1
+kind: Release
+metadata:
+  name: nginx-driftdetection-enabled
+spec:
+  forProvider:
+    chart:
+      name: nginx
+      repository: https://charts.bitnami.com/bitnami
+      version: 15.0.0
+    namespace: nginx-drift-demo
+    # Enable drift detection and automatic correction
+    driftDetection:
+      mode: enabled  # Detects and corrects drift automatically
+      ignore:
+        # Ignore replica count changes (e.g., from HPA)
+        - paths: ["/spec/replicas"]
+          target:
+            kind: Deployment
+        # Ignore last-applied-configuration annotation
+        - paths: ["/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration"]
+        # Ignore resource requests/limits changes
+        - paths:
+            - "/spec/template/spec/containers/0/resources/requests"
+            - "/spec/template/spec/containers/0/resources/limits"
+          target:
+            kind: Deployment
+            name: nginx-driftdetection-enabled
+    values:
+      replicaCount: 2
+      service:
+        type: ClusterIP
+  providerConfigRef:
+    name: helm-provider

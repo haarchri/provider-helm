@@ -68,6 +68,54 @@ type ValuesSpec struct {
 	Set        []SetVal             `json:"set,omitempty"`
 }
 
+// DriftDetectionMode defines the drift detection behavior
+type DriftDetectionMode string
+
+const (
+	// DriftDetectionDisabled disables drift detection
+	DriftDetectionDisabled DriftDetectionMode = "disabled"
+	// DriftDetectionWarn only warns about drift without correcting it
+	DriftDetectionWarn DriftDetectionMode = "warn"
+	// DriftDetectionEnabled detects and corrects drift
+	DriftDetectionEnabled DriftDetectionMode = "enabled"
+)
+
+// ResourceSelector defines criteria for selecting resources
+type ResourceSelector struct {
+	// Group is the API group of the resource
+	Group string `json:"group,omitempty"`
+	// Version is the API version of the resource
+	Version string `json:"version,omitempty"`
+	// Kind is the kind of the resource
+	Kind string `json:"kind,omitempty"`
+	// Name is the name of the resource
+	Name string `json:"name,omitempty"`
+	// Namespace is the namespace of the resource
+	Namespace string `json:"namespace,omitempty"`
+	// AnnotationSelector is a label query over annotations
+	AnnotationSelector string `json:"annotationSelector,omitempty"`
+	// LabelSelector is a label query over labels
+	LabelSelector string `json:"labelSelector,omitempty"`
+}
+
+// IgnoreRule defines a rule to ignore specific changes during drift detection
+type IgnoreRule struct {
+	// Paths is a list of JSON pointers to ignore
+	Paths []string `json:"paths,omitempty"`
+	// Target defines the resources this rule applies to
+	Target *ResourceSelector `json:"target,omitempty"`
+}
+
+// DriftDetection defines the drift detection configuration
+type DriftDetection struct {
+	// Mode defines the drift detection behavior
+	// +kubebuilder:validation:Enum=disabled;warn;enabled
+	// +kubebuilder:default=disabled
+	Mode DriftDetectionMode `json:"mode,omitempty"`
+	// Ignore defines rules for ignoring specific changes
+	Ignore []IgnoreRule `json:"ignore,omitempty"`
+}
+
 // ReleaseParameters are the configurable fields of a Release.
 type ReleaseParameters struct {
 	Chart ChartSpec `json:"chart"`
@@ -89,6 +137,18 @@ type ReleaseParameters struct {
 	SkipCRDs bool `json:"skipCRDs,omitempty"`
 	// InsecureSkipTLSVerify skips tls certificate checks for the chart download
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+	// DriftDetection defines the drift detection configuration for the release
+	DriftDetection *DriftDetection `json:"driftDetection,omitempty"`
+}
+
+// ResourceRef represents a reference to a Kubernetes resource
+type ResourceRef struct {
+	APIVersion string `json:"apiVersion,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Namespace  string `json:"namespace,omitempty"`
+	UID        string `json:"uid,omitempty"`
+	Status     string `json:"status,omitempty"`
 }
 
 // ReleaseObservation are the observable fields of a Release.
@@ -96,6 +156,7 @@ type ReleaseObservation struct {
 	State              release.Status `json:"state,omitempty"`
 	ReleaseDescription string         `json:"releaseDescription,omitempty"`
 	Revision           int            `json:"revision,omitempty"`
+	Inventory          []ResourceRef  `json:"inventory,omitempty"`
 }
 
 // A ReleaseSpec defines the desired state of a Release.

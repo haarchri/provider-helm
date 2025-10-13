@@ -74,6 +74,7 @@ func helmRelease(rm ...helmReleaseModifier) *v1beta1.Release {
 }
 
 type MockGetLastReleaseFn func(release string) (*release.Release, error)
+type MockGetReleaseManifestFn func(release string) (string, error)
 type MockInstallFn func(release string, chart *chart.Chart, vals map[string]interface{}, patches []types.Patch) (*release.Release, error)
 type MockUpgradeFn func(release string, chart *chart.Chart, vals map[string]interface{}, patches []types.Patch) (*release.Release, error)
 type MockRollBackFn func(release string) error
@@ -81,16 +82,24 @@ type MockUninstallFn func(release string) error
 type MockPullAndLoadChartFn func(mg resource.Managed, creds *helmClient.RepoCreds) (*chart.Chart, error)
 
 type MockHelmClient struct {
-	MockGetLastRelease   MockGetLastReleaseFn
-	MockInstall          MockInstallFn
-	MockUpgrade          MockUpgradeFn
-	MockRollBack         MockRollBackFn
-	MockUninstall        MockUninstallFn
-	MockPullAndLoadChart MockPullAndLoadChartFn
+	MockGetLastRelease      MockGetLastReleaseFn
+	MockGetReleaseManifest  MockGetReleaseManifestFn
+	MockInstall             MockInstallFn
+	MockUpgrade             MockUpgradeFn
+	MockRollBack            MockRollBackFn
+	MockUninstall           MockUninstallFn
+	MockPullAndLoadChart    MockPullAndLoadChartFn
 }
 
 func (c *MockHelmClient) GetLastRelease(release string) (*release.Release, error) {
 	return c.MockGetLastRelease(release)
+}
+
+func (c *MockHelmClient) GetReleaseManifest(release string) (string, error) {
+	if c.MockGetReleaseManifest != nil {
+		return c.MockGetReleaseManifest(release)
+	}
+	return "", nil
 }
 
 func (c *MockHelmClient) Install(release string, chart *chart.Chart, vals map[string]interface{}, patches []types.Patch) (*release.Release, error) {
